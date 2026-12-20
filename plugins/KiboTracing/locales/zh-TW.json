@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "locale": "zh-TW",
+  "messages": {
+    "window.title": "奇波家族追蹤",
+    "plugin.description": "原生追蹤選定奇波家族的全部生長階段，支援搜尋、屬性篩選、終階像素圖顯示與掃描標記附近奇波",
+    "status.world_not_ready": "狀態: 等待進入大世界",
+    "status.loading_catalog": "狀態: 正在讀取奇波圖鑑資料...",
+    "status.idle": "在下方選擇奇波家族即可使用原生追蹤標記其全部生長階段",
+    "status.tracking_family": "正在追蹤: {0}（共 {1} 個階段，已原生標記 {2} / 目前地圖 {3} 隻）",
+    "status.scan_active": "掃描已標記附近 {0} 隻奇波（剩餘 {1} 秒）",
+    "action.clear_tracking": "取消追蹤",
+    "action.refresh": "立即重新整理",
+    "action.clear_search": "清除",
+    "action.track": "追蹤",
+    "action.tracking": "追蹤中",
+    "settings.scan_mark_nearby": "使用掃描時把附近的奇波也標記出來",
+    "settings.only_current_map": "僅顯示目前地圖有的",
+    "settings.show_pixel_icons": "顯示像素圖",
+    "filter.search_label": "搜尋",
+    "filter.element_label": "屬性篩選",
+    "filter.element_all": "全部",
+    "list.summary": "奇波家族: {0} / {1}",
+    "list.empty": "沒有符合的奇波家族",
+    "list.stages_multi": "其他階段: {0} 個 | 目前地圖: {1} 隻（終階 {2} / 其他 {3}）",
+    "list.stages_single": "單階段 | 目前地圖: {0} 隻"
+  }
+}

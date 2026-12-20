@@ -1,0 +1,11 @@
+.build/
+.temp/
+.vs/
+build/
+dist/
+out/
+IL2CPPexport/
+CPDG_WorldInteraction.md
+*.user
+*.pdb
+*.log

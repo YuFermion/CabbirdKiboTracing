@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "locale": "zh-CN",
+  "messages": {
+    "window.title": "奇波家族追踪",
+    "plugin.description": "原生追踪选定奇波家族的全部生长阶段，支持搜索、属性筛选、终阶像素图展示与扫描标记附近奇波",
+    "status.world_not_ready": "状态: 等待进入大世界",
+    "status.loading_catalog": "状态: 正在读取奇波图鉴数据...",
+    "status.idle": "在下方选择奇波家族即可使用原生追踪标记其全部生长阶段",
+    "status.tracking_family": "正在追踪: {0}（共 {1} 个阶段，已原生标记 {2} / 当前地图 {3} 只）",
+    "status.scan_active": "扫描已标记附近 {0} 只奇波（剩余 {1} 秒）",
+    "action.clear_tracking": "取消追踪",
+    "action.refresh": "立即刷新",
+    "action.clear_search": "清空",
+    "action.track": "追踪",
+    "action.tracking": "追踪中",
+    "settings.scan_mark_nearby": "使用扫描时把附近的奇波也标记出来",
+    "settings.only_current_map": "仅显示当前地图有的",
+    "settings.show_pixel_icons": "显示像素图",
+    "filter.search_label": "搜索",
+    "filter.element_label": "属性筛选",
+    "filter.element_all": "全部",
+    "list.summary": "奇波家族: {0} / {1}",
+    "list.empty": "没有匹配的奇波家族",
+    "list.stages_multi": "其他阶段: {0} 个 | 当前地图: {1} 只（终阶 {2} / 其他 {3}）",
+    "list.stages_single": "单阶段 | 当前地图: {0} 只"
+  }
+}
