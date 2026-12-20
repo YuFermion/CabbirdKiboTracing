@@ -270,7 +270,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     }
 }
 
-CabbirdStatusV1 CABBIRD_CALL Stop(void* raw) noexcept {
+CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     if (!raw) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     try {
         auto& c = *static_cast<Context*>(raw);
