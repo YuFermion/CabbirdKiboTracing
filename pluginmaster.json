@@ -2,17 +2,17 @@
   {
     "Name": "Kibo Tracing",
     "InternalName": "io.github.yufermion.kibo-tracing",
-    "Version": "1.0.0",
+    "Version": "1.1.0",
     "Author": "YuFermion",
-    "Punchline": "Track all growth stages of a selected Kibo family natively, with nearby scan marking",
-    "Description": "Track all growth stages of a selected Kibo family using native tracking, with search, element filters, final-stage pixel icons, and scan marking for nearby Kibos.",
+    "Punchline": "Track all growth stages of multiple Kibo families natively, with scan marking and field boss cutscene skip",
+    "Description": "Track all growth stages of multiple selected Kibo families using native tracking, with search, element filters, final-stage pixel icons, scan marking for nearby Kibos, and field boss cutscene auto-skip.",
     "Games": ["ap"],
     "ApiMajor": 1,
     "Tags": ["kibo", "tracking", "scan", "qol", "world"],
     "RepoUrl": "https://github.com/YuFermion/CabbirdKiboTracing",
     "IconUrl": "",
-    "DownloadLinkInstall": "https://github.com/YuFermion/CabbirdKiboTracing/releases/download/v1.0.0/io.github.yufermion.kibo-tracing-1.0.0.zip",
-    "DownloadLinkUpdate": "https://github.com/YuFermion/CabbirdKiboTracing/releases/download/v1.0.0/io.github.yufermion.kibo-tracing-1.0.0.zip",
+    "DownloadLinkInstall": "https://github.com/YuFermion/CabbirdKiboTracing/releases/download/v1.1.0/io.github.yufermion.kibo-tracing-1.1.0.zip",
+    "DownloadLinkUpdate": "https://github.com/YuFermion/CabbirdKiboTracing/releases/download/v1.1.0/io.github.yufermion.kibo-tracing-1.1.0.zip",
     "AcceptsFeedback": true
   }
 ]

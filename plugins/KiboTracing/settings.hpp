@@ -15,17 +15,19 @@
 namespace kibo_tracing {
 
 inline constexpr char kConfigSchemaId[] = "kibo-tracing-settings";
-inline constexpr std::uint32_t kConfigSchemaVersion = 1u;
+inline constexpr std::uint32_t kConfigSchemaVersion = 2u;
+inline constexpr std::size_t kMaxTrackedFamilies = 64u;
 inline constexpr std::int32_t kMinMaxMarkers = 1;
-inline constexpr std::int32_t kMaxMaxMarkers = 64;
-inline constexpr std::int32_t kDefaultMaxMarkers = 48;
+inline constexpr std::int32_t kMaxMaxMarkers = 128;
+inline constexpr std::int32_t kDefaultMaxMarkers = 64;
 inline constexpr std::int32_t kMinScanMarkers = 1;
 inline constexpr std::int32_t kMaxScanMarkers = 32;
 inline constexpr std::int32_t kDefaultScanMarkers = 24;
 
 struct Settings {
-    std::int32_t selectedFamilyId{0};
+    std::vector<std::int32_t> selectedFamilyIds;
     int scanMarkNearbyKibos{1};
+    int autoSkipFieldBossCutscene{0};
     int onlyCurrentMap{0};
     int showPixelIcons{1};
     std::int32_t maxNativeMarkers{kDefaultMaxMarkers};
@@ -34,9 +36,38 @@ struct Settings {
     bool operator==(const Settings&) const = default;
 };
 
+inline bool IsFamilySelected(const Settings& s, std::int32_t familyId) noexcept {
+    if (familyId <= 0) return false;
+    return std::find(s.selectedFamilyIds.begin(), s.selectedFamilyIds.end(), familyId) != s.selectedFamilyIds.end();
+}
+
+inline void ToggleFamilySelected(Settings& s, std::int32_t familyId) {
+    if (familyId <= 0) return;
+    const auto it = std::find(s.selectedFamilyIds.begin(), s.selectedFamilyIds.end(), familyId);
+    if (it != s.selectedFamilyIds.end()) {
+        s.selectedFamilyIds.erase(it);
+    } else if (s.selectedFamilyIds.size() < kMaxTrackedFamilies) {
+        s.selectedFamilyIds.push_back(familyId);
+    }
+}
+
+inline void ClearSelectedFamilies(Settings& s) noexcept {
+    s.selectedFamilyIds.clear();
+}
+
 inline void Sanitize(Settings& s) noexcept {
-    if (s.selectedFamilyId < 0) s.selectedFamilyId = 0;
+    s.selectedFamilyIds.erase(
+        std::remove_if(s.selectedFamilyIds.begin(), s.selectedFamilyIds.end(),
+                       [](std::int32_t id) { return id <= 0; }),
+        s.selectedFamilyIds.end());
+    std::sort(s.selectedFamilyIds.begin(), s.selectedFamilyIds.end());
+    s.selectedFamilyIds.erase(std::unique(s.selectedFamilyIds.begin(), s.selectedFamilyIds.end()),
+                              s.selectedFamilyIds.end());
+    if (s.selectedFamilyIds.size() > kMaxTrackedFamilies) {
+        s.selectedFamilyIds.resize(kMaxTrackedFamilies);
+    }
     s.scanMarkNearbyKibos = s.scanMarkNearbyKibos ? 1 : 0;
+    s.autoSkipFieldBossCutscene = s.autoSkipFieldBossCutscene ? 1 : 0;
     s.onlyCurrentMap = s.onlyCurrentMap ? 1 : 0;
     s.showPixelIcons = s.showPixelIcons ? 1 : 0;
     s.maxNativeMarkers = std::clamp(s.maxNativeMarkers, kMinMaxMarkers, kMaxMaxMarkers);
@@ -48,16 +79,22 @@ inline std::string_view ConfigSchemaJson() noexcept {
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "selectedFamilyId": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "selectedFamilyIds": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+      "maxItems": 64
+    },
     "scanMarkNearbyKibos": { "type": "integer", "minimum": 0, "maximum": 1 },
+    "autoSkipFieldBossCutscene": { "type": "integer", "minimum": 0, "maximum": 1 },
     "onlyCurrentMap": { "type": "integer", "minimum": 0, "maximum": 1 },
     "showPixelIcons": { "type": "integer", "minimum": 0, "maximum": 1 },
-    "maxNativeMarkers": { "type": "integer", "minimum": 1, "maximum": 64 },
+    "maxNativeMarkers": { "type": "integer", "minimum": 1, "maximum": 128 },
     "scanMaxMarkers": { "type": "integer", "minimum": 1, "maximum": 32 }
   },
   "required": [
-    "selectedFamilyId",
+    "selectedFamilyIds",
     "scanMarkNearbyKibos",
+    "autoSkipFieldBossCutscene",
     "onlyCurrentMap",
     "showPixelIcons",
     "maxNativeMarkers",
@@ -72,8 +109,14 @@ inline std::string SerializeSettings(const Settings& raw) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << "{"
-        << "\"selectedFamilyId\":" << s.selectedFamilyId << ","
+        << "\"selectedFamilyIds\":[";
+    for (std::size_t i = 0; i < s.selectedFamilyIds.size(); ++i) {
+        if (i > 0u) out << ",";
+        out << s.selectedFamilyIds[i];
+    }
+    out << "],"
         << "\"scanMarkNearbyKibos\":" << s.scanMarkNearbyKibos << ","
+        << "\"autoSkipFieldBossCutscene\":" << s.autoSkipFieldBossCutscene << ","
         << "\"onlyCurrentMap\":" << s.onlyCurrentMap << ","
         << "\"showPixelIcons\":" << s.showPixelIcons << ","
         << "\"maxNativeMarkers\":" << s.maxNativeMarkers << ","
@@ -101,6 +144,7 @@ private:
 };
 
 inline bool ParseSettings(const CabbirdJsonServiceV1* json, std::string_view document, Settings& out) noexcept {
+    try {
     if (!json || json->struct_size < sizeof(CabbirdJsonServiceV1) || !json->parse || !json->release ||
         !json->kind || !json->object_find || !json->number_value) {
         return false;
@@ -143,11 +187,52 @@ inline bool ParseSettings(const CabbirdJsonServiceV1* json, std::string_view doc
         if (read_number(key, v)) dest = (v >= 0.5) ? 1 : 0;
     };
 
-    double num{};
-    if (read_number("selectedFamilyId", num) && num >= 0.0 && num <= 2147483647.0) {
-        loaded.selectedFamilyId = static_cast<std::int32_t>(std::llround(num));
+    bool readFamilyArray = false;
+    if (json->array_size && json->array_item) {
+        CabbirdGenerationHandleV1 arr_raw{};
+        if (cabbird::sdk::Succeeded(
+                json->object_find(json->user, root.Get(), cabbird::sdk::StringView("selectedFamilyIds"), &arr_raw))) {
+            JsonHandle arr(json, arr_raw);
+            std::uint32_t arr_kind{};
+            if (cabbird::sdk::Succeeded(json->kind(json->user, arr.Get(), &arr_kind)) &&
+                arr_kind == CABBIRD_JSON_V1_ARRAY) {
+                std::size_t count{};
+                if (cabbird::sdk::Succeeded(json->array_size(json->user, arr.Get(), &count))) {
+                    loaded.selectedFamilyIds.clear();
+                    const std::size_t limit = (std::min)(count, kMaxTrackedFamilies);
+                    for (std::size_t i = 0; i < limit; ++i) {
+                        CabbirdGenerationHandleV1 item_raw{};
+                        if (!cabbird::sdk::Succeeded(json->array_item(json->user, arr.Get(), i, &item_raw))) {
+                            continue;
+                        }
+                        JsonHandle item(json, item_raw);
+                        std::uint32_t item_kind{};
+                        double val{};
+                        if (cabbird::sdk::Succeeded(json->kind(json->user, item.Get(), &item_kind)) &&
+                            item_kind == CABBIRD_JSON_V1_NUMBER &&
+                            cabbird::sdk::Succeeded(json->number_value(json->user, item.Get(), &val)) &&
+                            std::isfinite(val) && val >= 1.0 && val <= 2147483647.0) {
+                            loaded.selectedFamilyIds.push_back(static_cast<std::int32_t>(std::llround(val)));
+                        }
+                    }
+                    readFamilyArray = true;
+                }
+            }
+        }
     }
+
+    // Backward-compatible upgrade from v1.0.0 single selectedFamilyId.
+    double num{};
+    if (!readFamilyArray && read_number("selectedFamilyId", num) && num >= 0.0 && num <= 2147483647.0) {
+        loaded.selectedFamilyIds.clear();
+        const auto legacyId = static_cast<std::int32_t>(std::llround(num));
+        if (legacyId > 0) {
+            loaded.selectedFamilyIds.push_back(legacyId);
+        }
+    }
+
     read_toggle("scanMarkNearbyKibos", loaded.scanMarkNearbyKibos);
+    read_toggle("autoSkipFieldBossCutscene", loaded.autoSkipFieldBossCutscene);
     read_toggle("onlyCurrentMap", loaded.onlyCurrentMap);
     read_toggle("showPixelIcons", loaded.showPixelIcons);
     if (read_number("maxNativeMarkers", num) && num >= static_cast<double>(kMinMaxMarkers) &&
@@ -160,8 +245,11 @@ inline bool ParseSettings(const CabbirdJsonServiceV1* json, std::string_view doc
     }
 
     Sanitize(loaded);
-    out = loaded;
+    out = std::move(loaded);
     return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 class SettingsStore final {
@@ -193,7 +281,7 @@ public:
         }
         queue_.Bind(host, config_, kConfigSchemaId, kConfigSchemaVersion);
 
-        std::vector<std::uint8_t> buffer(1024u);
+        std::vector<std::uint8_t> buffer(2048u);
         std::uint32_t stored_version{};
         std::size_t size = buffer.size();
         auto status = config_->read(config_->user, cabbird::sdk::StringView(kConfigSchemaId),
@@ -205,7 +293,11 @@ public:
         }
         if (cabbird::sdk::Succeeded(status) && size > 0u && size <= buffer.size()) {
             const std::string_view text(reinterpret_cast<const char*>(buffer.data()), size);
-            static_cast<void>(ParseSettings(json_, text, settings));
+            if (ParseSettings(json_, text, settings) && stored_version != kConfigSchemaVersion) {
+                try {
+                    static_cast<void>(queue_.Queue(SerializeSettings(settings)));
+                } catch (...) {}
+            }
         }
     }
 

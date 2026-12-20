@@ -59,8 +59,8 @@ struct UiSnapshot {
     bool worldReady{};
     bool catalogReady{};
     std::int32_t currentWorldId{};
-    std::int32_t trackedFamilyId{};
-    std::string trackedFamilyName;
+    std::vector<std::int32_t> trackedFamilyIds;
+    std::vector<std::string> trackedFamilyNames;
     std::int32_t trackedStageCount{};
     std::int32_t trackedWorldTotal{};
     std::int32_t activeFamilyNativeMarkers{};
@@ -128,19 +128,28 @@ public:
 
             if (scene.worldId != currentWorldId_) {
                 if (currentWorldId_ != 0) {
+                    RestoreSuppressedBossGroups(r);
                     ClearOwnedNativeMarkers(r);
                     HideAllScanHuds(r);
                     iconCache_.OnSceneChange(r);
                 }
                 currentWorldId_ = scene.worldId;
                 lastWorldScan_ = TimePoint{};
-                lastSelectedFamilyId_ = -1;
+                lastBossGroupScan_ = TimePoint{};
+                lastStorySkipAttempt_ = TimePoint{};
+                lastSkippedStoryId_ = 0;
+                suppressedBossGroupUuids_.clear();
+                hasSyncedSelection_ = false;
+                lastSelectedFamilyIds_.clear();
                 scanTargets_.clear();
                 scanActive_ = false;
                 wasScanPlaying_ = false;
                 resolvedExploreNodeType_.reset();
                 forceRescan = true;
             }
+
+            // Handle field boss battle-start cutscene auto-skip on every open-world tick.
+            TickFieldBossCutsceneSkip(r, settings, now);
 
             if (!catalogBuilt_) {
                 if (now >= nextCatalogAttempt_) {
@@ -168,7 +177,8 @@ public:
             float scanMarkTime = 12.0f;
             PollScanState(r, settings, now, scanJustTriggered, scanRange, scanMarkTime);
 
-            const bool selectionChanged = (settings.selectedFamilyId != lastSelectedFamilyId_);
+            const bool selectionChanged =
+                (!hasSyncedSelection_ || settings.selectedFamilyIds != lastSelectedFamilyIds_);
             const bool maxMarkersChanged = (settings.maxNativeMarkers != lastMaxMarkers_ ||
                                             settings.scanMaxMarkers != lastScanMaxMarkers_);
             const bool needWorldScan =
@@ -188,7 +198,8 @@ public:
                 }
 
                 ReconcileNativeExploreTargets(r, scene.worldId, playerSnap.position, settings, now);
-                lastSelectedFamilyId_ = settings.selectedFamilyId;
+                hasSyncedSelection_ = true;
+                lastSelectedFamilyIds_ = settings.selectedFamilyIds;
                 lastMaxMarkers_ = settings.maxNativeMarkers;
                 lastScanMaxMarkers_ = settings.scanMaxMarkers;
                 PublishFullSnapshot(true, scene.worldId, settings, now);
@@ -208,10 +219,21 @@ public:
         }
     }
 
+    // Lightweight Game-domain fallback when player snapshot is temporarily unavailable during a cutscene.
+    void TickBossCutsceneSkipFallback(const CabbirdIl2CppApiV2& api, const Settings& settings) noexcept {
+        if (settings.autoSkipFieldBossCutscene == 0) return;
+        try {
+            rt::Runtime r(api, &cache_);
+            if (!IsOpenWorldActive(r)) return;
+            TickFieldBossCutsceneSkip(r, settings, Clock::now());
+        } catch (...) {}
+    }
+
     // Game-domain cleanup (called from OnGameStopCleanup).
     void CleanupGame(const CabbirdIl2CppApiV2& api) noexcept {
         try {
             rt::Runtime r(api, &cache_);
+            RestoreSuppressedBossGroups(r);
             HideAllScanHuds(r);
             ClearOwnedNativeMarkers(r);
             iconCache_.CleanupUnity(r);
@@ -256,10 +278,24 @@ private:
     static constexpr std::string_view kMonsterData = "Lens.Gameplay.Modules.BigWorld.MonsterData";
     static constexpr std::string_view kEnemyUnit = "Lens.Gameplay.Modules.Azur.EnemyUnit";
     static constexpr std::string_view kEnemyGroupUnit = "Lens.Gameplay.Modules.Azur.EnemyGroupUnit";
+    static constexpr std::string_view kEnemyGroupManager = "Lens.Gameplay.Modules.Azur.EnemyGroupManager";
     static constexpr std::string_view kEnemyState = "Lens.Gameplay.Modules.Azur.EEnemyUnitStateType";
+    static constexpr std::string_view kWorldEnemyState = "Lens.Gameplay.Modules.Azur.EWorldEnemyState";
+    static constexpr std::string_view kEnemyGroupType = "Lens.Gameplay.Modules.Azur.EEnemyGroupType";
+    static constexpr std::string_view kFightObjType = "Protocal.Cs.FightObjType";
+    static constexpr std::string_view kWorldEnemyGroupRow = "Azur.Gameplay.Table.TDWorldEnemyGroup";
+    static constexpr std::string_view kStoryManager = "Lens.Gameplay.Story.StoryManager";
+    static constexpr std::string_view kStoryState = "Lens.Gameplay.Story.EStoryState";
+    static constexpr std::string_view kStoryType = "Lens.Gameplay.Story.StoryType";
+    static constexpr std::string_view kPageStory = "Azur.Gameplay.UI.PageStory";
     static constexpr std::string_view kGroupSync = "Azur.Gameplay.World.Service.Map.EnemyGroupSync";
     static constexpr std::string_view kRandomSync = "Azur.Gameplay.World.Service.Map.RandomEnemyGroupSync";
     static constexpr std::string_view kObjectServerData = "Azur.Gameplay.World.Service.Map.ObjectServerData";
+
+    struct EnemyGroupTimelineInfo {
+        std::int32_t battleStartTimeline{};
+        std::int32_t enemyGroupType{};
+    };
 
     struct SceneInfo {
         std::int32_t worldId{};
@@ -327,10 +363,15 @@ private:
     void ResetRuntimeState() noexcept {
         cache_.Clear();
         currentWorldId_ = 0;
-        lastSelectedFamilyId_ = -1;
+        hasSyncedSelection_ = false;
+        lastSelectedFamilyIds_.clear();
         lastMaxMarkers_ = -1;
         lastScanMaxMarkers_ = -1;
         lastWorldScan_ = TimePoint{};
+        lastBossGroupScan_ = TimePoint{};
+        lastStorySkipAttempt_ = TimePoint{};
+        lastSkippedStoryId_ = 0;
+        suppressedBossGroupUuids_.clear();
         resolvedExploreNodeType_.reset();
         wasScanPlaying_ = false;
         scanActive_ = false;
@@ -347,12 +388,18 @@ private:
     void HandleSceneExit(rt::Runtime& r) noexcept {
         if (currentWorldId_ != 0) {
             try {
+                RestoreSuppressedBossGroups(r);
                 HideAllScanHuds(r);
                 ClearOwnedNativeMarkers(r);
                 iconCache_.OnSceneChange(r);
             } catch (...) {}
             currentWorldId_ = 0;
-            lastSelectedFamilyId_ = -1;
+            hasSyncedSelection_ = false;
+            lastSelectedFamilyIds_.clear();
+            lastBossGroupScan_ = TimePoint{};
+            lastStorySkipAttempt_ = TimePoint{};
+            lastSkippedStoryId_ = 0;
+            suppressedBossGroupUuids_.clear();
             scanActive_ = false;
             wasScanPlaying_ = false;
             scanTargets_.clear();
@@ -360,6 +407,25 @@ private:
             activeFamilyMarkerCount_ = 0;
             activeScanMarkerCount_ = 0;
         }
+    }
+
+    bool IsOpenWorldActive(rt::Runtime& r) {
+        if (const auto* inLoading = r.TryMethod("Azur.Gameplay.Flows.GameFlow", "get_inLoading",
+                                                "System.Boolean", {}, true)) {
+            if (r.Value<bool>(r.Invoke(inLoading, nullptr))) return false;
+        }
+        auto* world = r.Invoke(r.Method(kWorld, "get_Instance", kWorld, {}, true));
+        if (!world || !r.Value<bool>(r.Invoke(r.Method(kWorld, "get_inGame", "System.Boolean"), world))) {
+            return false;
+        }
+        auto* proxy = r.Invoke(r.Method(kWorld, "get_proxyCenter", "Azur.Gameplay.World.Proxy.ProxyManager", {}, true));
+        if (!proxy || !r.Value<bool>(r.Invoke(r.Method(r.ClassOf(proxy), "get_worldStarted", "System.Boolean"), proxy))) {
+            return false;
+        }
+        constexpr std::string_view kWorldType = "Azur.Gameplay.World.Proxy.EWorldType";
+        const auto curType = r.Value<std::int32_t>(
+            r.Invoke(r.Method(r.ClassOf(proxy), "get_curWorldType", kWorldType), proxy), kWorldType);
+        return curType == r.Enum(kWorldType, "World");
     }
 
     bool CheckWorldReady(rt::Runtime& r, SceneInfo& out) {
@@ -709,7 +775,39 @@ private:
         std::sort(elements_.begin(), elements_.end(),
                   [](const ElementEntry& a, const ElementEntry& b) { return a.id < b.id; });
 
+        BuildBossTimelineCatalog(r);
         catalogBuilt_ = !families_.empty();
+    }
+
+    void BuildBossTimelineCatalog(rt::Runtime& r) noexcept {
+        enemyGroupTimelineById_.clear();
+        bossBattleStartStoryIds_.clear();
+        try {
+            const auto bossType = r.TryEnum(kEnemyGroupType, "Boss").value_or(1);
+            for (const auto groupId : r.TableIds("Azur.Gameplay.Table.TDWorldEnemyGroupTable", 50000u)) {
+                if (groupId <= 0) continue;
+                try {
+                    auto* row = r.TableRow("Azur.Gameplay.Table.TDWorldEnemyGroupTable", kWorldEnemyGroupRow, groupId);
+                    if (!row) continue;
+                    auto* cls = r.ClassOf(row);
+                    if (r.Value<std::int32_t>(r.Invoke(r.Method(cls, "get_id", "System.Int32"), row)) != groupId) {
+                        continue;
+                    }
+                    const auto* getTl = r.TryMethod(cls, "get_battleStartTimeline", "System.Int32");
+                    if (!getTl) break;
+                    const auto tlId = r.Value<std::int32_t>(r.Invoke(getTl, row));
+                    if (tlId <= 0) continue;
+                    std::int32_t groupType = 0;
+                    if (const auto* getType = r.TryMethod(cls, "get_enemyGroupType", "System.Int32")) {
+                        groupType = r.Value<std::int32_t>(r.Invoke(getType, row));
+                    }
+                    enemyGroupTimelineById_[groupId] = {tlId, groupType};
+                    if (groupType == bossType) {
+                        bossBattleStartStoryIds_.insert(tlId);
+                    }
+                } catch (...) {}
+            }
+        } catch (...) {}
     }
 
     std::int32_t ResolveEnemyPetId(rt::Runtime& r, std::int32_t enemyId) {
@@ -1211,20 +1309,40 @@ private:
         std::unordered_set<std::uint64_t> familyClaimedKeys;
         std::unordered_set<std::int32_t> usedIds;
 
-        // 1. Collect desired native tracking targets for ALL growth stages of the selected Kibo family.
+        // 1. Collect desired native tracking targets for ALL growth stages across ALL selected Kibo families.
         activeFamilyMarkerCount_ = 0;
-        if (settings.selectedFamilyId > 0) {
-            std::vector<const WorldKiboInstance*> candidates;
+        if (!settings.selectedFamilyIds.empty()) {
+            std::unordered_set<std::int32_t> selectedSet(settings.selectedFamilyIds.begin(),
+                                                         settings.selectedFamilyIds.end());
+            std::unordered_map<std::int32_t, std::vector<const WorldKiboInstance*>> byFamily;
+            byFamily.reserve(selectedSet.size());
             for (const auto& inst : worldInstances_) {
-                if (inst.familyId == settings.selectedFamilyId && inst.pinRepresentative) {
-                    candidates.push_back(&inst);
+                if (inst.pinRepresentative && selectedSet.contains(inst.familyId)) {
+                    byFamily[inst.familyId].push_back(&inst);
                 }
             }
-            std::sort(candidates.begin(), candidates.end(), [&](const WorldKiboInstance* a, const WorldKiboInstance* b) {
-                return rt::SqDistanceToPlayer(a->pos, playerPos) < rt::SqDistanceToPlayer(b->pos, playerPos);
-            });
+            for (auto& entry : byFamily) {
+                auto& vec = entry.second;
+                std::sort(vec.begin(), vec.end(), [&](const WorldKiboInstance* a, const WorldKiboInstance* b) {
+                    return rt::SqDistanceToPlayer(a->pos, playerPos) < rt::SqDistanceToPlayer(b->pos, playerPos);
+                });
+            }
+
+            // Interleave closest instances across tracked families round-robin so every family receives fair coverage.
             const auto cap = static_cast<std::size_t>((std::max)(1, settings.maxNativeMarkers));
-            if (candidates.size() > cap) candidates.resize(cap);
+            std::vector<const WorldKiboInstance*> candidates;
+            candidates.reserve(cap);
+            std::vector<std::size_t> cursors(settings.selectedFamilyIds.size(), 0u);
+            bool progressed = true;
+            while (candidates.size() < cap && progressed) {
+                progressed = false;
+                for (std::size_t i = 0; i < settings.selectedFamilyIds.size() && candidates.size() < cap; ++i) {
+                    auto it = byFamily.find(settings.selectedFamilyIds[i]);
+                    if (it == byFamily.end() || cursors[i] >= it->second.size()) continue;
+                    candidates.push_back(it->second[cursors[i]++]);
+                    progressed = true;
+                }
+            }
 
             for (const auto* c : candidates) {
                 if (auto it = keyToFamilyNodeId_.find(c->stableKey); it != keyToFamilyNodeId_.end()) {
@@ -1588,12 +1706,323 @@ private:
         activeScanHuds_.clear();
     }
 
+    rt::Object* GetEnemyGroupManager(rt::Runtime& r) noexcept {
+        try {
+            if (const auto* getMgr = r.TryMethod(kWorld, "get_EnemyGroupMgr", kEnemyGroupManager, {}, true)) {
+                return r.Invoke(getMgr, nullptr);
+            }
+        } catch (...) {}
+        return nullptr;
+    }
+
+    rt::Object* GetStoryManager(rt::Runtime& r) noexcept {
+        try {
+            if (const auto* getMgr = r.TryMethod(kWorld, "get_StoryMgr", kStoryManager, {}, true)) {
+                return r.Invoke(getMgr, nullptr);
+            }
+        } catch (...) {}
+        return nullptr;
+    }
+
+    std::vector<rt::Object*> CollectLiveEnemyGroupUnits(rt::Runtime& r, rt::Object* groupMgr) {
+        if (!groupMgr) return {};
+        auto* mgrCls = r.ClassOf(groupMgr);
+        if (const auto* getAll = r.TryMethod(mgrCls, "GetAllCreateEnemyGroupUnits", "@ref")) {
+            if (auto* collection = r.Invoke(getAll, groupMgr)) {
+                return r.Items(collection, 4096u);
+            }
+        }
+        if (auto* fDict = r.TryField(mgrCls, "m_UUID2GroupDict", "@ref")) {
+            if (auto* dict = r.Read<rt::Object*>(groupMgr, fDict)) {
+                return r.Items(dict, 4096u);
+            }
+        }
+        return {};
+    }
+
+    void RestoreSuppressedBossGroups(rt::Runtime& r) noexcept {
+        if (suppressedBossGroupUuids_.empty()) return;
+        try {
+            auto* groupMgr = GetEnemyGroupManager(r);
+            if (groupMgr) {
+                auto* mgrCls = r.ClassOf(groupMgr);
+                const auto worldState = r.TryEnum(kWorldEnemyState, "World");
+                const auto units = CollectLiveEnemyGroupUnits(r, groupMgr);
+                if (!units.empty()) {
+                    auto* unitCls = r.TryClass(kEnemyGroupUnit);
+                    const auto* getUuid = r.TryMethod(unitCls, "get_UUID", "System.UInt64");
+                    const auto* setHasPlay =
+                        r.TryMethod(unitCls, "set_HasPlayBattleStory", "System.Void", {"System.Boolean"});
+                    const auto* getIsPlaying = r.TryMethod(unitCls, "get_IsPlayingBattleStory", "System.Boolean");
+                    const auto* getState = r.TryMethod(unitCls, "get_CurrentEnemyState", kWorldEnemyState);
+                    if (unitCls && getUuid && setHasPlay) {
+                        for (auto* unit : units) {
+                            if (!unit || !r.Is(unit, unitCls)) continue;
+                            try {
+                                const auto uuid = r.Value<std::uint64_t>(r.Invoke(getUuid, unit));
+                                if (!suppressedBossGroupUuids_.contains(uuid)) continue;
+                                if (getIsPlaying && r.Value<bool>(r.Invoke(getIsPlaying, unit))) continue;
+                                if (getState && worldState.has_value()) {
+                                    const auto st =
+                                        r.Value<std::int32_t>(r.Invoke(getState, unit), kWorldEnemyState);
+                                    if (st != *worldState) continue;
+                                }
+                                bool val = false;
+                                r.Invoke(setHasPlay, unit, {&val});
+                            } catch (...) {}
+                        }
+                    }
+                }
+                // Remove only the UUIDs we proactively added from m_GroupBattleStoryHadPlayRecord.
+                if (auto* fRecord = r.TryField(mgrCls, "m_GroupBattleStoryHadPlayRecord", "@ref")) {
+                    if (auto* dict = r.Read<rt::Object*>(groupMgr, fRecord)) {
+                        for (auto* hashSet : r.Items(dict, 64u)) {
+                            if (!hashSet) continue;
+                            const auto* removeMethod =
+                                r.TryMethod(r.ClassOf(hashSet), "Remove", "System.Boolean", {"System.UInt64"});
+                            if (!removeMethod) continue;
+                            for (std::uint64_t uuid : suppressedBossGroupUuids_) {
+                                try {
+                                    r.Invoke(removeMethod, hashSet, {&uuid});
+                                } catch (...) {}
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (...) {}
+        suppressedBossGroupUuids_.clear();
+    }
+
+    void TickFieldBossCutsceneSkip(rt::Runtime& r, const Settings& settings, TimePoint now) noexcept {
+        if (settings.autoSkipFieldBossCutscene == 0) {
+            if (!suppressedBossGroupUuids_.empty()) {
+                RestoreSuppressedBossGroups(r);
+            }
+            return;
+        }
+
+        try {
+            auto* storyMgr = GetStoryManager(r);
+            auto* storyCls = storyMgr ? r.ClassOf(storyMgr) : nullptr;
+            const auto* getStoryPlaying =
+                storyCls ? r.TryMethod(storyCls, "get_IsPlaying", "System.Boolean") : nullptr;
+            const bool storyPlaying =
+                storyMgr && getStoryPlaying && r.Value<bool>(r.Invoke(getStoryPlaying, storyMgr));
+
+            const bool needGroupScan = storyPlaying || (now - lastBossGroupScan_) >= std::chrono::milliseconds(120);
+            bool anyFieldBossPlayingStory = false;
+            bool anyTaskGroupPlayingStory = false;
+            std::unordered_set<std::int32_t> activeFieldBossStoryIds;
+
+            if (needGroupScan) {
+                lastBossGroupScan_ = now;
+                if (auto* groupMgr = GetEnemyGroupManager(r)) {
+                    auto* mgrCls = r.ClassOf(groupMgr);
+                    const auto units = CollectLiveEnemyGroupUnits(r, groupMgr);
+                    auto* unitCls = r.TryClass(kEnemyGroupUnit);
+                    const auto* getUuid = r.TryMethod(unitCls, "get_UUID", "System.UInt64");
+                    const auto* getGroupId = r.TryMethod(unitCls, "get_GroupID", "System.Int32");
+                    const auto* getObjType = r.TryMethod(unitCls, "get_ObjType", kFightObjType);
+                    const auto* getHasPlay = r.TryMethod(unitCls, "get_HasPlayBattleStory", "System.Boolean");
+                    const auto* setHasPlay =
+                        r.TryMethod(unitCls, "set_HasPlayBattleStory", "System.Void", {"System.Boolean"});
+                    const auto* getIsPlaying = r.TryMethod(unitCls, "get_IsPlayingBattleStory", "System.Boolean");
+                    const auto* cancelReplay = r.TryMethod(unitCls, "CancelReplayBattleStoryTimer", "System.Void");
+                    const auto* getState = r.TryMethod(unitCls, "get_CurrentEnemyState", kWorldEnemyState);
+                    const auto* getConfig = r.TryMethod(unitCls, "get_Config", kWorldEnemyGroupRow);
+                    auto* fBelongTask = r.TryField(unitCls, "belongTaskId", "System.Int32");
+                    const auto* getBattleStartTl = r.TryMethod(
+                        mgrCls, "GetBattleStartTimeLine", "System.Boolean", {kEnemyGroupUnit, "System.Int32&"});
+                    const auto* setStoryRecord =
+                        r.TryMethod(mgrCls, "SetEnemyGroupBattleStoryRecord", "System.Void", {"System.UInt64"});
+
+                    const auto taskMonsterType = r.TryEnum(kFightObjType, "FOTaskMonster");
+                    const auto enteringBattleState = r.TryEnum(kWorldEnemyState, "EnteringBattle");
+
+                    if (unitCls && getUuid && getGroupId) {
+                        for (auto* unit : units) {
+                            if (!unit || !r.Is(unit, unitCls)) continue;
+                            try {
+                                const std::int32_t belongTaskId =
+                                    fBelongTask ? r.Read<std::int32_t>(unit, fBelongTask) : 0;
+                                std::int32_t objType = 0;
+                                if (getObjType) {
+                                    objType = r.Value<std::int32_t>(r.Invoke(getObjType, unit), kFightObjType);
+                                }
+                                const bool isPlayingBattleStory =
+                                    getIsPlaying && r.Value<bool>(r.Invoke(getIsPlaying, unit));
+                                const bool isTaskGroup =
+                                    (belongTaskId != 0) || (taskMonsterType.has_value() && objType == *taskMonsterType);
+                                if (isTaskGroup) {
+                                    if (isPlayingBattleStory) anyTaskGroupPlayingStory = true;
+                                    continue;
+                                }
+
+                                const auto uuid = r.Value<std::uint64_t>(r.Invoke(getUuid, unit));
+                                const auto groupId = r.Value<std::int32_t>(r.Invoke(getGroupId, unit));
+
+                                std::int32_t timelineId = 0;
+                                if (auto it = enemyGroupTimelineById_.find(groupId);
+                                    it != enemyGroupTimelineById_.end()) {
+                                    timelineId = it->second.battleStartTimeline;
+                                } else if (getConfig) {
+                                    if (auto* cfg = r.Invoke(getConfig, unit)) {
+                                        auto* cfgCls = r.ClassOf(cfg);
+                                        const auto* getCfgId = r.TryMethod(cfgCls, "get_id", "System.Int32");
+                                        const auto* getCfgTl =
+                                            r.TryMethod(cfgCls, "get_battleStartTimeline", "System.Int32");
+                                        if (getCfgId && getCfgTl &&
+                                            r.Value<std::int32_t>(r.Invoke(getCfgId, cfg)) > 0) {
+                                            timelineId = r.Value<std::int32_t>(r.Invoke(getCfgTl, cfg));
+                                        }
+                                    }
+                                }
+                                if (getBattleStartTl) {
+                                    std::int32_t dynTl = 0;
+                                    if (r.Value<bool>(r.Invoke(getBattleStartTl, groupMgr, {unit, &dynTl})) &&
+                                        dynTl > 0) {
+                                        timelineId = dynTl;
+                                    }
+                                }
+
+                                if (timelineId > 0) {
+                                    activeFieldBossStoryIds.insert(timelineId);
+                                }
+                                if (isPlayingBattleStory) {
+                                    anyFieldBossPlayingStory = true;
+                                }
+
+                                // Layer 1: proactively mark non-task field boss groups as having played their intro
+                                // before EnteringBattle builds its StoryProcess, avoiding screen flash/camera hijack.
+                                if (timelineId > 0 && !isPlayingBattleStory && getHasPlay && setHasPlay) {
+                                    const bool hasPlayed = r.Value<bool>(r.Invoke(getHasPlay, unit));
+                                    if (!hasPlayed) {
+                                        bool isEntering = false;
+                                        if (getState && enteringBattleState.has_value()) {
+                                            const auto st =
+                                                r.Value<std::int32_t>(r.Invoke(getState, unit), kWorldEnemyState);
+                                            isEntering = (st == *enteringBattleState);
+                                        }
+                                        if (!isEntering) {
+                                            bool yes = true;
+                                            r.Invoke(setHasPlay, unit, {&yes});
+                                            if (cancelReplay) {
+                                                r.Invoke(cancelReplay, unit);
+                                            }
+                                            if (setStoryRecord && uuid != 0u) {
+                                                std::uint64_t idArg = uuid;
+                                                r.Invoke(setStoryRecord, groupMgr, {&idArg});
+                                            }
+                                            if (uuid != 0u) {
+                                                suppressedBossGroupUuids_.insert(uuid);
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (...) {}
+                        }
+                    }
+                }
+            }
+
+            // Layer 2: if a field boss cutscene still started, cleanly skip it once PlaySectionStart is reached.
+            if (!storyPlaying || !storyMgr || !storyCls || anyTaskGroupPlayingStory) return;
+
+            if (const auto* isNpcDialog = r.TryMethod(storyCls, "get_IsNpcDialog", "System.Boolean")) {
+                if (r.Value<bool>(r.Invoke(isNpcDialog, storyMgr))) return;
+            }
+            if (const auto* getStoryType = r.TryMethod(storyCls, "get_storyType", kStoryType)) {
+                const auto stType = r.Value<std::int32_t>(r.Invoke(getStoryType, storyMgr), kStoryType);
+                const auto npcType = r.TryEnum(kStoryType, "NpcDialog");
+                const auto freedomType = r.TryEnum(kStoryType, "FreedomDialog");
+                if ((npcType.has_value() && stType == *npcType) ||
+                    (freedomType.has_value() && stType == *freedomType)) {
+                    return;
+                }
+            }
+
+            std::int32_t storyId = 0;
+            if (const auto* getStoryId = r.TryMethod(storyCls, "get_storyId", "System.Int32")) {
+                storyId = r.Value<std::int32_t>(r.Invoke(getStoryId, storyMgr));
+            }
+            const bool isFieldBossStory =
+                anyFieldBossPlayingStory ||
+                (storyId > 0 &&
+                 (activeFieldBossStoryIds.contains(storyId) || bossBattleStartStoryIds_.contains(storyId)));
+            if (!isFieldBossStory) return;
+
+            const auto playSectionStart = r.TryEnum(kStoryState, "PlaySectionStart");
+            const auto* getCurState = r.TryMethod(storyCls, "get_CurrentState", kStoryState);
+            if (!playSectionStart.has_value() || !getCurState) return;
+            const auto curState = r.Value<std::int32_t>(r.Invoke(getCurState, storyMgr), kStoryState);
+            if (curState != *playSectionStart) return;
+
+            if (storyId == lastSkippedStoryId_ &&
+                (now - lastStorySkipAttempt_) < std::chrono::milliseconds(350)) {
+                return;
+            }
+            lastSkippedStoryId_ = storyId;
+            lastStorySkipAttempt_ = now;
+
+            const auto* getForceSkip =
+                r.TryMethod(storyCls, "get_IsDebugForceCanSkip", "System.Boolean", {}, true);
+            const auto* setForceSkip =
+                r.TryMethod(storyCls, "set_IsDebugForceCanSkip", "System.Void", {"System.Boolean"}, true);
+            bool prevForce = false;
+            bool toggledForce = false;
+            if (getForceSkip && setForceSkip) {
+                prevForce = r.Value<bool>(r.Invoke(getForceSkip, nullptr));
+                if (!prevForce) {
+                    bool enable = true;
+                    r.Invoke(setForceSkip, nullptr, {&enable});
+                    toggledForce = true;
+                }
+            }
+            struct ForceSkipGuard {
+                rt::Runtime& runtime;
+                const rt::MethodInfo* setter;
+                bool previous;
+                bool active;
+                ~ForceSkipGuard() {
+                    if (active && setter) {
+                        try {
+                            bool val = previous;
+                            runtime.Invoke(setter, nullptr, {&val});
+                        } catch (...) {}
+                    }
+                }
+            } guard{r, setForceSkip, prevForce, toggledForce};
+
+            bool skipped = false;
+            if (const auto* skipStory = r.TryMethod(storyCls, "SkipStory", "System.Boolean")) {
+                skipped = r.Value<bool>(r.Invoke(skipStory, storyMgr));
+            }
+            if (!skipped) {
+                if (const auto* getPageStory = r.TryMethod(storyCls, "GetPageStory", kPageStory, {}, true)) {
+                    if (auto* page = r.Invoke(getPageStory, nullptr)) {
+                        if (const auto* skipCurrent =
+                                r.TryMethod(r.ClassOf(page), "SkipCurrentStory", "System.Void")) {
+                            r.Invoke(skipCurrent, page);
+                            skipped = true;
+                        }
+                    }
+                }
+            }
+            if (!skipped) {
+                if (const auto* stopStory = r.TryMethod(storyCls, "Stop", "System.Boolean")) {
+                    static_cast<void>(r.Invoke(stopStory, storyMgr));
+                }
+            }
+        } catch (...) {}
+    }
+
     void PublishStatusOnly(bool worldReady, std::int32_t worldId, const Settings& settings, TimePoint now) noexcept {
         std::scoped_lock lock(snapshotMutex_);
         uiSnapshot_.worldReady = worldReady;
         uiSnapshot_.catalogReady = catalogBuilt_;
         uiSnapshot_.currentWorldId = worldId;
-        uiSnapshot_.trackedFamilyId = settings.selectedFamilyId;
+        uiSnapshot_.trackedFamilyIds = settings.selectedFamilyIds;
         uiSnapshot_.activeFamilyNativeMarkers = activeFamilyMarkerCount_;
         uiSnapshot_.scanMarkActive = scanActive_ && now < scanExpireAt_;
         uiSnapshot_.activeScanMarkers = activeScanMarkerCount_;
@@ -1613,15 +2042,18 @@ private:
     }
 
     void PublishFullSnapshot(bool worldReady, std::int32_t worldId, const Settings& settings, TimePoint now) {
-        std::string trackedName;
+        std::vector<std::string> trackedNames;
+        trackedNames.reserve(settings.selectedFamilyIds.size());
         std::int32_t trackedStages = 0;
         std::int32_t trackedTotal = 0;
-        if (settings.selectedFamilyId > 0) {
-            if (auto it = familyIdToIdx_.find(settings.selectedFamilyId); it != familyIdToIdx_.end()) {
+        for (const auto fid : settings.selectedFamilyIds) {
+            if (auto it = familyIdToIdx_.find(fid); it != familyIdToIdx_.end()) {
                 const auto& fam = families_[it->second];
-                trackedName = fam.displayName;
-                trackedStages = static_cast<std::int32_t>(fam.stages.size());
-                trackedTotal = fam.totalWorldCount;
+                trackedNames.push_back(fam.displayName);
+                trackedStages += static_cast<std::int32_t>(fam.stages.size());
+                trackedTotal += fam.totalWorldCount;
+            } else {
+                trackedNames.push_back(std::to_string(fid));
             }
         }
 
@@ -1629,8 +2061,8 @@ private:
         uiSnapshot_.worldReady = worldReady;
         uiSnapshot_.catalogReady = catalogBuilt_;
         uiSnapshot_.currentWorldId = worldId;
-        uiSnapshot_.trackedFamilyId = settings.selectedFamilyId;
-        uiSnapshot_.trackedFamilyName = std::move(trackedName);
+        uiSnapshot_.trackedFamilyIds = settings.selectedFamilyIds;
+        uiSnapshot_.trackedFamilyNames = std::move(trackedNames);
         uiSnapshot_.trackedStageCount = trackedStages;
         uiSnapshot_.trackedWorldTotal = trackedTotal;
         uiSnapshot_.activeFamilyNativeMarkers = activeFamilyMarkerCount_;
@@ -1656,13 +2088,21 @@ private:
     std::unordered_map<std::int32_t, std::size_t> petIdToFamilyIdx_;
     std::unordered_map<std::int32_t, std::size_t> petIdToStageIdx_;
     std::unordered_map<std::int32_t, std::int32_t> enemyIdToPetId_;
+    std::unordered_map<std::int32_t, EnemyGroupTimelineInfo> enemyGroupTimelineById_;
+    std::unordered_set<std::int32_t> bossBattleStartStoryIds_;
 
     std::int32_t currentWorldId_{};
-    std::int32_t lastSelectedFamilyId_{-1};
+    bool hasSyncedSelection_{};
+    std::vector<std::int32_t> lastSelectedFamilyIds_;
     std::int32_t lastMaxMarkers_{-1};
     std::int32_t lastScanMaxMarkers_{-1};
     TimePoint lastWorldScan_{};
     std::optional<std::int32_t> resolvedExploreNodeType_;
+
+    TimePoint lastBossGroupScan_{};
+    TimePoint lastStorySkipAttempt_{};
+    std::int32_t lastSkippedStoryId_{};
+    std::unordered_set<std::uint64_t> suppressedBossGroupUuids_;
 
     std::vector<WorldKiboInstance> worldInstances_;
     std::unordered_map<std::uint64_t, std::int32_t> keyToFamilyNodeId_;

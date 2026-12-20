@@ -131,6 +131,22 @@ CabbirdStatusV1 CABBIRD_CALL RunGameTick(void* raw, const CabbirdIl2CppApiV2* ap
     }
 }
 
+struct BossSkipFallbackPayload {
+    Context* context{};
+    Settings settings{};
+};
+
+CabbirdStatusV1 CABBIRD_CALL RunBossSkipFallback(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    try {
+        auto& p = *static_cast<BossSkipFallbackPayload*>(raw);
+        if (!api || !p.context) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+        p.context->engine.TickBossCutsceneSkipFallback(*api, p.settings);
+        return Ok();
+    } catch (...) {
+        return MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+
 CabbirdStatusV1 CABBIRD_CALL RunGameCleanup(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -317,6 +333,10 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!Succeeded(c.player->snapshot(c.player->user, &playerSnap)) ||
             (playerSnap.flags & CABBIRD_UNITY_PLAYER_V1_VALID) == 0u) {
             c.engine.NotifyPlayerUnavailable();
+            if (settings.autoSkipFieldBossCutscene != 0) {
+                BossSkipFallbackPayload fallback{&c, settings};
+                static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, RunBossSkipFallback, &fallback));
+            }
             return;
         }
 
@@ -362,25 +382,48 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         std::scoped_lock lock(c.settingsMutex);
         const Settings before = c.settings;
 
-        // 1. Live tracking status header.
+        // 1. Live tracking status header (supports single and multiple Kibo families).
         if (!snap.worldReady) {
             DrawTextWrappedOrPlain(ui, c.text.Text("status.world_not_ready", "Status: Waiting to enter world"));
         } else if (!snap.catalogReady) {
             DrawTextWrappedOrPlain(ui, c.text.Text("status.loading_catalog", "Status: Loading Kibo catalog..."));
-        } else if (c.settings.selectedFamilyId > 0) {
-            const std::string famName =
-                snap.trackedFamilyName.empty() ? std::to_string(c.settings.selectedFamilyId) : snap.trackedFamilyName;
+        } else if (!c.settings.selectedFamilyIds.empty()) {
             const auto stageStr = std::to_string(snap.trackedStageCount);
             const auto activeStr = std::to_string(snap.activeFamilyNativeMarkers);
             const auto worldStr = std::to_string(snap.trackedWorldTotal);
-            const std::string_view args[]{famName, stageStr, activeStr, worldStr};
-            DrawTextWrappedOrPlain(
-                ui, c.text.Format("status.tracking_family",
-                                  "Tracking: {0} ({1} stages, {2} native markers / {3} on map)", args));
+            if (c.settings.selectedFamilyIds.size() == 1u) {
+                const std::string famName =
+                    !snap.trackedFamilyNames.empty() && !snap.trackedFamilyNames.front().empty()
+                        ? snap.trackedFamilyNames.front()
+                        : std::to_string(c.settings.selectedFamilyIds.front());
+                const std::string_view args[]{famName, stageStr, activeStr, worldStr};
+                DrawTextWrappedOrPlain(
+                    ui, c.text.Format("status.tracking_family",
+                                      "Tracking: {0} ({1} stages, {2} native markers / {3} on map)", args));
+            } else {
+                std::string joinedNames;
+                const std::size_t previewCount =
+                    (std::min)(snap.trackedFamilyNames.size(), static_cast<std::size_t>(3u));
+                for (std::size_t i = 0; i < previewCount; ++i) {
+                    if (i > 0u) joinedNames += ", ";
+                    joinedNames += snap.trackedFamilyNames[i];
+                }
+                if (snap.trackedFamilyNames.size() > previewCount) {
+                    joinedNames += "...";
+                } else if (joinedNames.empty()) {
+                    joinedNames = std::to_string(c.settings.selectedFamilyIds.size());
+                }
+                const auto famCountStr = std::to_string(c.settings.selectedFamilyIds.size());
+                const std::string_view args[]{famCountStr, joinedNames, stageStr, activeStr, worldStr};
+                DrawTextWrappedOrPlain(
+                    ui, c.text.Format("status.tracking_multi",
+                                      "Tracking {0} families: {1} ({2} stages, {3} native markers / {4} on map)",
+                                      args));
+            }
 
-            if (ui->button(ui->user, StringView(c.text.Label("action.clear_tracking", "Stop Tracking", "kt.clear")),
+            if (ui->button(ui->user, StringView(c.text.Label("action.clear_tracking", "Clear All Tracking", "kt.clear")),
                            0.0f, 0.0f) != 0) {
-                c.settings.selectedFamilyId = 0;
+                ClearSelectedFamilies(c.settings);
             }
             if (HAS_UI_FIELD(ui, same_line)) {
                 ui->same_line(ui->user, 0.0f, -1.0f);
@@ -391,7 +434,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
         } else {
             DrawTextWrappedOrPlain(
-                ui, c.text.Text("status.idle", "Select a Kibo family below to track all growth stages natively"));
+                ui,
+                c.text.Text("status.idle",
+                            "Select one or more Kibo families below to track all growth stages natively"));
             if (ui->button(ui->user, StringView(c.text.Label("action.refresh", "Refresh Now", "kt.refresh")),
                            0.0f, 0.0f) != 0) {
                 c.forceRescan.store(true, std::memory_order_release);
@@ -400,7 +445,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 
         ui->separator(ui->user);
 
-        // 2. Scan nearby Kibos feature switch.
+        // 2. Feature switches: Scan nearby Kibos & Auto-skip field boss cutscenes.
         ui->checkbox(ui->user,
                      StringView(c.text.Label("settings.scan_mark_nearby",
                                              "Mark nearby Kibos when using Scan", "kt.scan")),
@@ -414,6 +459,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 ui, c.text.Format("status.scan_active",
                                   "Scan active: {0} nearby Kibos marked ({1}s remaining)", args));
         }
+        ui->checkbox(ui->user,
+                     StringView(c.text.Label("settings.auto_skip_boss_cutscene",
+                                             "Auto-skip cutscene when triggering a field boss", "kt.bossskip")),
+                     &c.settings.autoSkipFieldBossCutscene);
 
         ui->separator(ui->user);
 
@@ -476,7 +525,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         filtered.reserve(snap.families.size());
         for (const auto& fam : snap.families) {
             if (c.settings.onlyCurrentMap != 0 && fam.totalWorldCount <= 0 &&
-                fam.familyId != c.settings.selectedFamilyId) {
+                !IsFamilySelected(c.settings, fam.familyId)) {
                 continue;
             }
             if (!HasElement(fam, c.selectedElementId)) continue;
@@ -484,11 +533,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             filtered.push_back(&fam);
         }
 
-        // Sort: tracked family first, then families currently present on this map, then dex order.
+        // Sort: tracked families first, then families currently present on this map, then dex order.
         std::stable_sort(filtered.begin(), filtered.end(),
                          [&](const KiboFamilyEntry* a, const KiboFamilyEntry* b) {
-                             const bool aTracked = (a->familyId == c.settings.selectedFamilyId);
-                             const bool bTracked = (b->familyId == c.settings.selectedFamilyId);
+                             const bool aTracked = IsFamilySelected(c.settings, a->familyId);
+                             const bool bTracked = IsFamilySelected(c.settings, b->familyId);
                              if (aTracked != bTracked) return aTracked;
                              const bool aPresent = (a->totalWorldCount > 0);
                              const bool bPresent = (b->totalWorldCount > 0);
@@ -523,7 +572,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     constexpr std::size_t kMaxIconQueuePerFrame = 64u;
                     std::size_t iconQueries = 0u;
                     for (const auto* fam : filtered) {
-                        const bool isTracked = (fam->familyId == c.settings.selectedFamilyId);
+                        const bool isTracked = IsFamilySelected(c.settings, fam->familyId);
                         if (tableOpen) {
                             ui->table_next_row(ui->user);
                             ui->table_next_column(ui->user);
@@ -594,8 +643,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                         const std::string btnLabel =
                             isTracked ? c.text.Label("action.tracking", "Tracking", btnId)
                                       : c.text.Label("action.track", "Track", btnId);
-                        if (DrawSelectableButton(ui, btnLabel, 0.0f, 0.0f, isTracked)) {
-                            c.settings.selectedFamilyId = isTracked ? 0 : fam->familyId;
+                        const bool canToggle =
+                            isTracked || c.settings.selectedFamilyIds.size() < kMaxTrackedFamilies;
+                        if (DrawSelectableButton(ui, btnLabel, 0.0f, 0.0f, isTracked, canToggle)) {
+                            ToggleFamilySelected(c.settings, fam->familyId);
                         }
                     }
 
